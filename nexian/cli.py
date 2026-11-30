@@ -378,7 +378,7 @@ def build_parser():
     return p
 
 
-_SPEC_FLAGS = ("--from", "--to")
+_SPEC_FLAGS = ("--from", "--to", "--of")
 
 
 def _protect_negative_coords(argv):
