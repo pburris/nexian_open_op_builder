@@ -1,0 +1,13 @@
+.DS_Store
+__pycache__/
+*.pyc
+# raw browser captures can contain session keys/cookies; keep them out of git
+data/raw/
+nexian_map_files/
+*.har
+# the live database; share exports (data/*.csv) instead
+data/*.db
+# saved web pages and one-off captures in the project root (contain session data); use data/raw/
+/*.html
+/*_files/
+/ajax_*.json

@@ -1,0 +1,5 @@
+{
+  "_comment": "troop_speed = the server's TROOP speed multiplier (separate from game/resource speed). Values from https://nexian.world/serverdetails: Prime Realm x3, Speed Realm x100, Test Server x25. Edit the key (the subdomain, e.g. s1) to match your world.",
+  "default": {"troop_speed": 1.0, "map_size": 300},
+  "s1": {"troop_speed": 3.0, "map_size": 300, "note": "ASSUMED Prime Realm (x3). Verify against the in-game distance calculator."}
+}
