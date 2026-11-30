@@ -40,7 +40,7 @@ python -m nexian import-csv  theirs.csv              # merge: newest last_seen w
 
 All three commands share the same filters: `--alliance` (repeatable; `none` = unallied), `--player`,
 `--tribe`, `--min-pop`, `--max-pop`, `--name` (contains), `--kind village|oasis|all`, and a distance
-filter `--of <village or x|y>` with `--within N` / `--min-dist N` (wrap-aware).
+filter `--of <village or x|y>` (`x|y`, `x,y` or `x y`, quoted; the point does not need a village on it) with `--within N` / `--min-dist N` (wrap-aware).
 
 ```
 python -m nexian list --of Demerit --within 30                 # table, nearest first

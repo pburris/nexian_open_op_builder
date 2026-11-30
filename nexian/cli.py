@@ -12,7 +12,7 @@ from . import db, importers, query, travel, units, viz
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = ROOT / "data" / "nexian.db"
-_XY = re.compile(r"^\(?\s*(-?\d+)\s*\|\s*(-?\d+)\s*\)?$")
+_XY = re.compile(r"^\(?\s*(-?\d+)\s*[|,\s]\s*(-?\d+)\s*\)?$")   # x|y, x,y, x y, with or without ( )
 
 
 def server_cfg(server, troop_speed=None, map_size=None):
@@ -88,7 +88,7 @@ def cmd_export_csv(a):
 def resolve(conn, server, spec, map_size):
     """Turn one spec into a list of {x, y, label, tribe}.
 
-    Forms: "x|y"  |  "vid:123"  |  "player:Name"  |  "alliance:Name"  |  village name.
+    Forms: "x|y" (also "x,y" or "x y")  |  "vid:123"  |  "player:Name"  |  "alliance:Name"  |  village name.
     """
     spec = spec.strip()
     m = _XY.match(spec)
@@ -139,6 +139,8 @@ def _read_list(items, files):
         if not line or line.lower().startswith(("village,", "spec,")):
             continue
         c = [p.strip() for p in next(csv.reader([line]))]
+        if len(c) >= 2 and re.fullmatch(r"-?\d+", c[0]) and re.fullmatch(r"-?\d+", c[1]):
+            c = [f"{c[0]}|{c[1]}"] + c[2:]          # "-74,76,Paladin,5": the first two fields were x and y
         rows.append((c[0], (c[1] if len(c) > 1 and c[1] else None), (int(c[2]) if len(c) > 2 and c[2] else None)))
     return rows
 

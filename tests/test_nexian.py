@@ -217,6 +217,29 @@ def db_with_map():
     return conn
 
 
+class Specs(unittest.TestCase):
+    def test_coordinate_spellings(self):
+        from nexian import cli
+        conn = db.connect(":memory:")
+        cases = {"0|0": (0, 0), "(0|0)": (0, 0), "0,0": (0, 0), "0 0": (0, 0), "(0, 0)": (0, 0),
+                 "-5,3": (-5, 3), "( -5 | 3 )": (-5, 3), "-74|76": (-74, 76), "10 -20": (10, -20)}
+        for spec, want in cases.items():
+            p = cli.resolve(conn, "s1", spec, 300)[0]
+            self.assertEqual((p["x"], p["y"]), want, spec)
+
+    def test_comma_coordinates_in_attacker_lists(self):
+        from nexian import cli
+        self.assertEqual(cli._read_list(["-74,76,Paladin,5"], None), [("-74|76", "Paladin", 5)])
+        self.assertEqual(cli._read_list(["Demerit,Paladin"], None), [("Demerit", "Paladin", None)])
+
+    def test_empty_window_points_at_nearest_village(self):
+        rows = query.fetch(db_with_map(), "s1")
+        out = viz.render_map(rows, (0, 0), 5)
+        self.assertIn("0 of 5 in view", out)
+        self.assertIn("the nearest is", out)
+        self.assertIn("try --radius", out)
+
+
 class Profile(unittest.TestCase):
     def load(self):
         return importers.parse_profile((FIX / "profile_real_trimmed.html").read_text(encoding="utf-8"))

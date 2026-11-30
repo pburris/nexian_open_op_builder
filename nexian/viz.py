@@ -1,5 +1,7 @@
 """Text output: aligned tables and an ASCII map. Pure functions returning strings."""
 
+from .travel import distance
+
 EMPTY, UNALLIED, CONTEXT, OASIS, CENTER_EMPTY, CENTER_VILLAGE = "·", "#", "+", "o", "X", "@"
 UNKNOWN_COLOR = "░"      # grey shade block; plain (no-colour) output uses a blank instead
 _LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -105,6 +107,12 @@ def render_map(rows, center, radius, map_size=300, context=(), wide=False, cover
     note = f"{in_view} of {len(rows)} in view" + ("; the rest are outside this window, try --of / --radius"
                                                   if in_view < len(rows) else "")
     legend = [f"centre {cx}|{cy}  radius {radius}  ({note})"]
+    if rows and in_view == 0:
+        near = min(rows, key=lambda r: distance(cx, cy, r["x"], r["y"], map_size))
+        d = distance(cx, cy, near["x"], near["y"], map_size)
+        what = near.get("name") or near.get("player") or "village"
+        legend.append(f"no matching villages in this window; the nearest is {what} at {near['x']}|{near['y']}, "
+                      f"{d:.0f} fields away (try --radius {int(d) + 2})")
     if covered is not None:
         legend.append(f"map data for {known} of {tiles} tiles in view ({100 * known // tiles}%); "
                       f"{paint(unknown_cell if color else '(blank)', _GREY)} = not captured yet")
