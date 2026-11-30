@@ -16,6 +16,12 @@ CREATE INDEX IF NOT EXISTS villages_player ON villages (server, player);
 CREATE TABLE IF NOT EXISTS village_log (
     server TEXT, vid INTEGER, seen_at TEXT, field TEXT, old TEXT, new TEXT
 );
+CREATE TABLE IF NOT EXISTS coverage (
+    server TEXT NOT NULL, cx INTEGER NOT NULL, cy INTEGER NOT NULL,
+    dx_lo INTEGER NOT NULL, dx_hi INTEGER NOT NULL, dy_lo INTEGER NOT NULL, dy_hi INTEGER NOT NULL,
+    captured_at TEXT, source TEXT,
+    PRIMARY KEY (server, cx, cy, dx_lo, dx_hi, dy_lo, dy_hi)
+);
 CREATE VIEW IF NOT EXISTS players AS
     SELECT server, player, MAX(alliance) AS alliance, COUNT(*) AS villages, SUM(pop) AS pop
     FROM villages WHERE kind = 'village' AND player <> '' GROUP BY server, player;
@@ -69,6 +75,28 @@ def upsert_village(conn, server, vid, x, y, captured_at, source, first_seen=None
     return "changed" if changes else "unchanged"
 
 
+COVERAGE_COLUMNS = ("server", "cx", "cy", "dx_lo", "dx_hi", "dy_lo", "dy_hi", "captured_at")
+
+
+def record_coverage(conn, server, cov, captured_at, source):
+    """Remember that the window `cov` (see importers.viewport_coverage) was captured, so empty tiles in it
+    count as known-empty rather than unknown. Re-capturing the same window keeps the newest time."""
+    key = (server, cov["cx"], cov["cy"], cov["dx_lo"], cov["dx_hi"], cov["dy_lo"], cov["dy_hi"])
+    row = conn.execute("SELECT captured_at FROM coverage WHERE server=? AND cx=? AND cy=? AND dx_lo=? AND dx_hi=? "
+                       "AND dy_lo=? AND dy_hi=?", key).fetchone()
+    if row is None:
+        conn.execute("INSERT INTO coverage VALUES (?,?,?,?,?,?,?,?,?)", key + (captured_at, source))
+    elif (row[0] or "") < captured_at:
+        conn.execute("UPDATE coverage SET captured_at=?, source=? WHERE server=? AND cx=? AND cy=? AND dx_lo=? "
+                     "AND dx_hi=? AND dy_lo=? AND dy_hi=?", (captured_at, source) + key)
+
+
+def coverage_path(path):
+    """Coverage rides in a sibling file: villages.csv -> villages_coverage.csv"""
+    path = Path(path)
+    return path.with_name(path.stem + "_coverage" + path.suffix)
+
+
 def export_csv(conn, path, server=None):
     q, args = "SELECT * FROM villages", ()
     if server:
@@ -79,6 +107,14 @@ def export_csv(conn, path, server=None):
         w.writerow(CSV_COLUMNS)
         for r in rows:
             w.writerow(["" if r[c] is None else r[c] for c in CSV_COLUMNS])
+    q2, a2 = "SELECT * FROM coverage", ()
+    if server:
+        q2, a2 = q2 + " WHERE server=?", (server,)
+    with open(coverage_path(path), "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(COVERAGE_COLUMNS)
+        for r in conn.execute(q2 + " ORDER BY server, cx, cy", a2):
+            w.writerow([r[c] for c in COVERAGE_COLUMNS])
     return len(rows)
 
 
@@ -95,5 +131,14 @@ def import_csv(conn, path):
                                  r.get("last_seen") or now_iso(), "csv",
                                  first_seen=r.get("first_seen") or None, **fields)
             counts[res] += 1
+    cov = coverage_path(path)
+    if cov.exists():
+        with open(cov, newline="", encoding="utf-8") as f:
+            n = 0
+            for r in csv.DictReader(f):
+                record_coverage(conn, r["server"], {k: int(r[k]) for k in COVERAGE_COLUMNS[1:7]},
+                                r.get("captured_at") or now_iso(), "csv")
+                n += 1
+        counts["coverage windows"] = n
     conn.commit()
     return counts

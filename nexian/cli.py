@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import db, importers, travel, units
+from . import db, importers, query, travel, units, viz
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = ROOT / "data" / "nexian.db"
@@ -44,13 +44,15 @@ def cmd_import_map(a):
     conn = db.connect(a.db)
     cfg = server_cfg(a.server, map_size=a.map_size)
     for path in a.files:
-        recs = importers.parse_map_viewport(Path(path).read_text(encoding="utf-8"), cfg["map_size"])
+        text = Path(path).read_text(encoding="utf-8")
+        recs = importers.parse_map_viewport(text, cfg["map_size"])
         when = a.captured_at or _mtime_iso(path)
         counts = {"new": 0, "changed": 0, "unchanged": 0, "stale": 0}
         for r in recs:
             r = dict(r)
             counts[db.upsert_village(conn, a.server, r.pop("vid"), r.pop("x"), r.pop("y"), when,
                                      "map_viewport", **r)] += 1
+        db.record_coverage(conn, a.server, importers.viewport_coverage(text, cfg["map_size"]), when, "map_viewport")
         conn.commit()
         print(f"{path}: {len(recs)} occupied tiles -> {_summary(counts)}")
 
@@ -78,7 +80,7 @@ def cmd_import_csv(a):
 
 def cmd_export_csv(a):
     n = db.export_csv(db.connect(a.db), a.out, a.server)
-    print(f"wrote {n} rows to {a.out}")
+    print(f"wrote {n} villages to {a.out} and the map coverage to {db.coverage_path(a.out)}")
 
 
 # ---- lookups -----------------------------------------------------------------------------------
@@ -159,6 +161,86 @@ def cmd_units(a):
             print(f"    {u.name:<18} {u.speed:>3}  {u.role}")
 
 
+# ---- browsing the dataset ----------------------------------------------------------------------
+
+def _filters(a, conn, cfg):
+    """Run the shared filters. Returns (rows, center) where center is (x, y) or None."""
+    center = None
+    if a.of:
+        pts = resolve(conn, a.server, a.of, cfg["map_size"])
+        if len(pts) != 1:
+            raise SystemExit(f"--of must be one village or coordinate, {a.of!r} matched {len(pts)}")
+        center = (pts[0]["x"], pts[0]["y"])
+    if (a.within is not None or a.min_dist is not None) and center is None:
+        raise SystemExit("--within / --min-dist need a centre: add --of <village or x|y>")
+    rows = query.fetch(conn, a.server, kind=a.kind, alliances=a.alliance, players=a.player, tribes=a.tribe,
+                       min_pop=a.min_pop, max_pop=a.max_pop, name=a.name, center=center, within=a.within,
+                       min_dist=a.min_dist, map_size=cfg["map_size"])
+    return rows, center
+
+
+def cmd_list(a):
+    conn = db.connect(a.db)
+    cfg = server_cfg(a.server, map_size=a.map_size)
+    rows, center = _filters(a, conn, cfg)
+    sort = a.sort or ("dist" if center else "pop")
+    if sort == "dist" and center is None:
+        raise SystemExit("--sort dist needs --of")
+    rows.sort(key=query.SORTS[sort])
+    total = len(rows)
+    if a.limit:
+        rows = rows[:a.limit]
+    headers = (["dist"] if center else []) + ["x|y", "village", "player", "alliance", "tribe", "pop"]
+    body = []
+    for r in rows:
+        t = units.TRIBES.get(r["tribe"])
+        body.append(([f"{r['dist']:g}"] if center else []) +
+                    [f"{r['x']}|{r['y']}", r["name"] or ("(oasis)" if r["kind"] == "oasis" else ""),
+                     r["player"], r["alliance"], t.name if t else "", r["pop"]])
+    if a.csv:
+        w = csv.writer(sys.stdout)
+        w.writerow(headers)
+        w.writerows(body)
+        return
+    print(viz.table(headers, body))
+    pop = sum(r["pop"] or 0 for r in rows)
+    print(f"\n{len(rows)} of {total} matching" + (f", total pop {pop}" if a.kind != "oasis" else ""))
+
+
+def cmd_summary(a):
+    conn = db.connect(a.db)
+    cfg = server_cfg(a.server, map_size=a.map_size)
+    rows, _ = _filters(a, conn, cfg)
+    groups = query.summarize(rows, a.by)
+    if a.limit:
+        groups = groups[:a.limit]
+    print(viz.table([a.by, "villages", "players", "pop"],
+                    [[g["group"], g["villages"], g["players"], g["pop"]] for g in groups]))
+
+
+def cmd_map(a):
+    conn = db.connect(a.db)
+    cfg = server_cfg(a.server, map_size=a.map_size)
+    rows, center = _filters(a, conn, cfg)
+    if center is None:
+        if not rows:
+            raise SystemExit("nothing matches those filters")
+        center = ((min(r["x"] for r in rows) + max(r["x"] for r in rows)) // 2,
+                  (min(r["y"] for r in rows) + max(r["y"] for r in rows)) // 2)
+    radius = a.radius
+    if radius is None:
+        radius = 20 if a.of else max([10] + [max(abs(r["x"] - center[0]), abs(r["y"] - center[1])) + 2 for r in rows])
+    radius = min(radius, 75)
+    xs, ys = viz.window_axes(center, radius, cfg["map_size"])
+    covered = query.covered_tiles(conn, a.server, xs, ys, cfg["map_size"], a.max_age)
+    context = []
+    if a.context:
+        context = [dict(r) for r in conn.execute("SELECT x, y FROM villages WHERE server=? AND kind='village'",
+                                                 (a.server,))]
+    color = a.color == "always" or (a.color == "auto" and sys.stdout.isatty() and "NO_COLOR" not in os.environ)
+    print(viz.render_map(rows, center, radius, cfg["map_size"], context, a.wide, covered, color))
+
+
 # ---- travel ------------------------------------------------------------------------------------
 
 def cmd_travel(a):
@@ -234,6 +316,42 @@ def build_parser():
     s.add_argument("out")
     s.set_defaults(fn=cmd_export_csv)
 
+    def add_filters(sp):
+        sp.add_argument("--alliance", action="append", help="alliance name (repeatable); 'none' = unallied")
+        sp.add_argument("--player", action="append", help="player name (repeatable)")
+        sp.add_argument("--tribe", action="append", help="tribe name or id (repeatable)")
+        sp.add_argument("--min-pop", type=int)
+        sp.add_argument("--max-pop", type=int)
+        sp.add_argument("--name", help="village name contains")
+        sp.add_argument("--kind", choices=["village", "oasis", "all"], default="village")
+        sp.add_argument("--of", metavar="SPEC", help="centre for distance filters: x|y, vid:N or a village name")
+        sp.add_argument("--within", type=float, metavar="FIELDS", help="only villages within this distance of --of")
+        sp.add_argument("--min-dist", type=float, metavar="FIELDS", help="only villages at least this far from --of")
+
+    s = sub.add_parser("list", help="table of villages, filtered and sorted")
+    add_filters(s)
+    s.add_argument("--sort", choices=sorted(query.SORTS), help="default: dist if --of, else pop")
+    s.add_argument("--limit", type=int)
+    s.add_argument("--csv", action="store_true")
+    s.set_defaults(fn=cmd_list)
+
+    s = sub.add_parser("summary", help="totals grouped by alliance, player or tribe")
+    add_filters(s)
+    s.add_argument("--by", choices=["alliance", "player", "tribe"], default="alliance")
+    s.add_argument("--limit", type=int)
+    s.set_defaults(fn=cmd_summary)
+
+    s = sub.add_parser("map", help="ASCII map of the filtered villages (letter per alliance)")
+    add_filters(s)
+    s.add_argument("--radius", type=int, help="tiles each way from the centre (default 20 with --of, else fit; max 75)")
+    s.add_argument("--context", action="store_true", help="also show villages that don't match the filters as '+'")
+    s.add_argument("--wide", action="store_true", help="two columns per tile (squarer on most terminals)")
+    s.add_argument("--color", choices=["auto", "always", "never"], default="auto",
+                   help="ANSI colour (auto: only on a terminal; honours NO_COLOR)")
+    s.add_argument("--max-age", type=float, metavar="HOURS",
+                   help="treat map captures older than this as unknown (default: any age counts)")
+    s.set_defaults(fn=cmd_map)
+
     s = sub.add_parser("find", help="look up villages: x|y, vid:N, player:Name, alliance:Name or village name")
     s.add_argument("specs", nargs="+")
     s.set_defaults(fn=cmd_find)
@@ -281,5 +399,5 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
         args.fn(args)
-    except (importers.ImportError_, ValueError) as e:
+    except (importers.ImportError_, ValueError, OSError) as e:
         raise SystemExit(f"error: {e}")

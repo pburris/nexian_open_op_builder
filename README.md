@@ -36,7 +36,35 @@ python -m nexian export-csv data/villages.csv        # commit/share this
 python -m nexian import-csv  theirs.csv              # merge: newest last_seen wins per village
 ```
 
-## 3. Travel times
+## 3. Browse and visualize
+
+All three commands share the same filters: `--alliance` (repeatable; `none` = unallied), `--player`,
+`--tribe`, `--min-pop`, `--max-pop`, `--name` (contains), `--kind village|oasis|all`, and a distance
+filter `--of <village or x|y>` with `--within N` / `--min-dist N` (wrap-aware).
+
+```
+python -m nexian list --of Demerit --within 30                 # table, nearest first
+python -m nexian list --alliance WC --min-pop 500 --sort pop   # --csv for a spreadsheet
+python -m nexian summary --by alliance                         # or player / tribe: villages, players, pop
+python -m nexian map --of Demerit --radius 20 --context        # ASCII map, north up
+```
+On the map, each alliance gets a letter and a colour (A = largest by population), `#` is unallied, `@` the
+centre, `+` (with `--context`) villages that don't match your filters, `o` oases. `--wide` doubles the
+columns for a squarer picture. Without `--of` the map fits itself around the results (capped at radius 75).
+
+**Known vs unknown areas.** Every `import-map` also records which window of the map the capture covered.
+Tiles inside a captured window with nothing on them are drawn as a dim `·` (known empty). Tiles never
+captured are a grey `░` in colour mode, or a blank with `--color never`, and the legend reports what
+percentage of the view you have data for. `--max-age HOURS` treats older captures as unknown again (new
+villages appear over time). Coverage travels with the shared dataset: `export-csv villages.csv` also
+writes `villages_coverage.csv`, and `import-csv villages.csv` reads it back if it sits alongside.
+Captures imported before coverage tracking existed have no window recorded; re-import them (safe, no
+duplicates) to add it. Villages that came from a profile page are drawn, but don't mark the area around them as known.
+
+`--color auto` (default) only colours a real terminal and honours `NO_COLOR`; use `always` when piping
+into `less -R`, or `never`.
+
+## 4. Travel times
 
 ```
 python -m nexian units                               # the speed table

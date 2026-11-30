@@ -4,9 +4,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from nexian import db, importers, travel, units
+from nexian import db, importers, query, travel, units, viz
 
 FIX = Path(__file__).parent / "fixtures"
+
+
+def FIXTURE_TEXT():
+    return (FIX / "map_viewport_zoom2_sample.json").read_text(encoding="utf-8")
 
 
 def load_map():
@@ -95,10 +99,122 @@ class MapImport(unittest.TestCase):
             db.upsert_village(a, "s1", r.pop("vid"), r.pop("x"), r.pop("y"), "2026-11-30T10:00:00Z", "t", **r)
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "out.csv"
+            db.record_coverage(a, "s1", importers.viewport_coverage(FIXTURE_TEXT()), "2026-11-30T10:00:00Z", "t")
             self.assertEqual(db.export_csv(a, p), 12)
-            self.assertEqual(db.import_csv(b, p)["new"], 12)
+            self.assertTrue(db.coverage_path(p).exists())
+            first = db.import_csv(b, p)
+            self.assertEqual((first["new"], first["coverage windows"]), (12, 1))
+            self.assertEqual(b.execute("SELECT COUNT(*) FROM coverage").fetchone()[0], 1)
             self.assertEqual(db.import_csv(b, p)["unchanged"], 12)
         self.assertEqual(b.execute("SELECT pop FROM villages WHERE name='Demerit'").fetchone()[0], 854)
+
+
+class Browse(unittest.TestCase):
+    def setUp(self):
+        self.conn = db.connect(":memory:")
+        profile, _ = importers.parse_profile((FIX / "profile_real_trimmed.html").read_text(encoding="utf-8"))
+        for r in load_map() + profile:
+            r = dict(r)
+            db.upsert_village(self.conn, "s1", r.pop("vid"), r.pop("x"), r.pop("y"), "2026-11-30T10:00:00Z", "t", **r)
+
+    def names(self, **kw):
+        return sorted(r["name"] for r in query.fetch(self.conn, "s1", **kw))
+
+    def test_alliance_and_population_filters(self):
+        self.assertEqual(len(query.fetch(self.conn, "s1", alliances=["wc"])), 10)            # case-insensitive
+        self.assertEqual(self.names(min_pop=800), ["0000", "Demerit", "R1"])
+        self.assertEqual(self.names(min_pop=700, max_pop=800, alliances=["WC"]), ["000 Doggo", "R2"])
+        self.assertEqual(len(query.fetch(self.conn, "s1", alliances=["none"])), 0)
+        self.assertEqual(len(query.fetch(self.conn, "s1", kind="oasis")), 7)
+
+    def test_distance_filters_use_the_wrapping_map(self):
+        got = query.fetch(self.conn, "s1", center=(-74, 76), within=10)
+        self.assertEqual(sorted(r["name"] for r in got), ["Demerit", "Hard to Port", "Hoist da Colors", "Widdershins"])
+        self.assertEqual(min(r["dist"] for r in got), 0)
+        far = query.fetch(self.conn, "s1", center=(-74, 76), min_dist=100, alliances=["WC"])
+        self.assertNotIn("R3", [r["name"] for r in far])        # R3 (-68|123) is only 47 away
+        # R3 at y=123 and R2 at y=-125 are 52 apart across the map edge, not 248
+        self.assertLess(query.fetch(self.conn, "s1", name="R3", center=(-40, -125))[0]["dist"], 60)
+
+    def test_summary(self):
+        g = query.summarize(query.fetch(self.conn, "s1"), "alliance")
+        self.assertEqual([(x["group"], x["villages"], x["pop"]) for x in g], [("WC", 10, 5475), ("\u2694 \u2620 \u2694", 5, 2435)])
+
+    def test_ascii_map(self):
+        rows = query.fetch(self.conn, "s1", center=(-74, 76), within=10)
+        out = viz.render_map(rows, (-74, 76), 8)
+        lines = out.splitlines()
+        grid = [l for l in lines if l[:5].strip().lstrip("-").isdigit()]
+        self.assertEqual(len(grid), 17)                                    # radius 8 -> 17 rows
+        self.assertEqual(grid[8][6 + 8], "@")                        # centre row, centre column
+        self.assertEqual(sum(l[6:].count("A") for l in grid), 3)         # the other three (centre village shows as @)
+        self.assertIn("4 of 4 in view", out)
+        wide = viz.render_map(rows, (-74, 76), 8, wide=True)
+        self.assertGreater(len(wide.splitlines()[1]), len(lines[1]))
+
+    def test_wrap_coord_matches_game(self):
+        self.assertEqual([viz.wrap_coord(c) for c in (150, 151, -149, -150, 300)], [150, -149, -149, 150, 0])
+
+
+class Coverage(unittest.TestCase):
+    def setUp(self):
+        self.conn = db.connect(":memory:")
+        self.cov = importers.viewport_coverage(FIXTURE_TEXT())
+        db.record_coverage(self.conn, "s1", self.cov, "2026-11-30T10:00:00Z", "t")
+
+    def test_window_read_from_response(self):
+        self.assertEqual(self.cov, {"cx": -74, "cy": 76, "dx_lo": -30, "dx_hi": 30, "dy_lo": -30, "dy_hi": 30})
+
+    def test_recording_is_idempotent_and_keeps_newest(self):
+        db.record_coverage(self.conn, "s1", self.cov, "2026-11-30T12:00:00Z", "t")
+        db.record_coverage(self.conn, "s1", self.cov, "2026-11-30T08:00:00Z", "t")
+        rows = self.conn.execute("SELECT captured_at FROM coverage").fetchall()
+        self.assertEqual([r[0] for r in rows], ["2026-11-30T12:00:00Z"])
+
+    def test_covered_tiles(self):
+        xs, ys = viz.window_axes((-74, 76), 40)
+        got = query.covered_tiles(self.conn, "s1", xs, ys)
+        self.assertEqual(len(got), 61 * 61)
+        self.assertIn((-44, 76), got)
+        self.assertNotIn((-43, 76), got)                       # one tile past the captured window
+        self.assertEqual(query.covered_tiles(self.conn, "s1", xs, ys, max_age_hours=1), set())   # long stale
+
+    def test_window_across_the_map_edge(self):
+        conn = db.connect(":memory:")
+        db.record_coverage(conn, "s1", {"cx": 150, "cy": 0, "dx_lo": -2, "dx_hi": 2, "dy_lo": 0, "dy_hi": 0}, "x", "t")
+        xs, ys = viz.window_axes((150, 0), 4)
+        self.assertEqual(sorted(x for x, _ in query.covered_tiles(conn, "s1", xs, ys)), [-149, -148, 148, 149, 150])
+
+    def test_unknown_is_grey_or_blank(self):
+        rows = []
+        xs, ys = viz.window_axes((-74, 76), 40)
+        covered = query.covered_tiles(self.conn, "s1", xs, ys)
+        plain = viz.render_map(rows, (-74, 76), 40, covered=covered, color=False)
+        coloured = viz.render_map(rows, (-74, 76), 40, covered=covered, color=True)
+        self.assertNotIn("\x1b[", plain)
+        self.assertNotIn(viz.UNKNOWN_COLOR, plain)
+        self.assertIn(viz.UNKNOWN_COLOR, coloured)
+        top = [l for l in plain.splitlines() if l.startswith("  116 ")][0]     # y=116 is above the captured window
+        self.assertEqual(top.strip(), "116")                                   # a whole row of blanks
+        mid = [l for l in plain.splitlines() if l.startswith("   76 ")][0]
+        self.assertEqual(mid[6 + 10:6 + 71].count(viz.EMPTY) + mid[6 + 10:6 + 71].count(viz.CENTER_EMPTY), 61)
+        self.assertEqual(mid[6:6 + 10].strip(), "")                            # west of the window: blank
+        self.assertIn("map data for 3721 of 6561", plain)
+
+    def test_colour_per_alliance_and_none_means_all_known(self):
+        rows = query.fetch(db_with_map(), "s1")
+        out = viz.render_map(rows, (-74, 76), 8, color=True)
+        self.assertIn("\x1b[38;5;", out)
+        self.assertNotIn(viz.UNKNOWN_COLOR, out)                              # covered=None: nothing is unknown
+        self.assertNotIn("map data for", out)
+
+
+def db_with_map():
+    conn = db.connect(":memory:")
+    for r in load_map():
+        r = dict(r)
+        db.upsert_village(conn, "s1", r.pop("vid"), r.pop("x"), r.pop("y"), "2026-11-30T10:00:00Z", "t", **r)
+    return conn
 
 
 class Profile(unittest.TestCase):

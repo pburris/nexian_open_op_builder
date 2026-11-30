@@ -53,6 +53,26 @@ def parse_map_viewport(text, map_size=300):
     return out
 
 
+def viewport_coverage(text, map_size=300):
+    """The window of tiles a map_viewport response describes, as offsets from its centre.
+
+    Every tile in the window is present in the answer (empty land included), so this is what lets us tell
+    "known empty" from "never captured". Offsets are wrap-aware so a window over the map edge is fine.
+    """
+    j = json.loads(text)
+    cx, cy = j["cx"], j["cy"]
+
+    def delta(a, b):
+        d = (a - b) % map_size
+        return d - map_size if d > map_size // 2 else d
+    dxs, dys = [], []
+    for key in j["tiles"]:
+        x, y = (int(p) for p in key.split(","))
+        dxs.append(delta(x, cx))
+        dys.append(delta(y, cy))
+    return {"cx": cx, "cy": cy, "dx_lo": min(dxs), "dx_hi": max(dxs), "dy_lo": min(dys), "dy_hi": max(dys)}
+
+
 # --- player profile page (profile.php?uid=N) -----------------------------------------------------
 # Written against a real saved page. Relevant markup:
 #   <table id="profile"> ... <span class="nx-pr-word">player </span>NAME ...
