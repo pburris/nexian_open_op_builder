@@ -2,7 +2,7 @@
 
 from .travel import distance
 
-EMPTY, UNALLIED, CONTEXT, OASIS, CENTER_EMPTY, CENTER_VILLAGE = "·", "#", "+", "o", "X", "@"
+EMPTY, UNALLIED, CONTEXT, OASIS, FREE_OASIS, CENTER_EMPTY, CENTER_VILLAGE = "·", "#", "+", "o", "~", "X", "@"
 UNKNOWN_COLOR = "░"      # grey shade block; plain (no-colour) output uses a blank instead
 _LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
@@ -77,7 +77,7 @@ def render_map(rows, center, radius, map_size=300, context=(), wide=False, cover
             return paint(CENTER_VILLAGE if r or (x, y) in ctx else CENTER_EMPTY, _BOLD + "\x1b[7m")
         if r:
             if r["kind"] == "oasis":
-                return paint(OASIS, _fg(71))
+                return paint(OASIS, _fg(71)) if r.get("player") else paint(FREE_OASIS, _fg(65))
             a = r.get("alliance")
             return paint(letter.get(a, UNALLIED), hue.get(a, _BOLD))
         if (x, y) in ctx:
@@ -118,7 +118,7 @@ def render_map(rows, center, radius, map_size=300, context=(), wide=False, cover
                       f"{paint(unknown_cell if color else '(blank)', _GREY)} = not captured yet")
     legend.append(f"{paint(CENTER_VILLAGE, _BOLD + chr(27) + '[7m')} centre village  "
                   f"{paint(CENTER_EMPTY, _BOLD + chr(27) + '[7m')} centre (empty)  "
-                  f"{paint(UNALLIED, _BOLD)} no alliance  {paint(OASIS, _fg(71))} oasis  "
+                  f"{paint(UNALLIED, _BOLD)} no alliance  {paint(OASIS, _fg(71))} owned oasis  {paint(FREE_OASIS, _fg(65))} free oasis  "
                   f"{paint(CONTEXT, _fg(250))} other village (not matching filters)  "
                   f"{paint(EMPTY, _DIM)} known empty")
     for a in ranked[:len(_LETTERS) + 1]:

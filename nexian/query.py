@@ -13,7 +13,11 @@ def fetch(conn, server, *, kind="village", alliances=None, players=None, tribes=
     center: (x, y) enables a `dist` field and the within / min_dist filters (wrap-aware).
     """
     where, args = ["server=?"], [server]
-    if kind != "all":
+    if kind == "oasis":                      # owned oases
+        where.append("kind='oasis' AND player<>'' AND player IS NOT NULL")
+    elif kind == "free-oasis":
+        where.append("kind='oasis' AND (player IS NULL OR player='')")
+    elif kind != "all":
         where.append("kind=?")
         args.append(kind)
     if alliances:

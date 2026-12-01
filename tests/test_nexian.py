@@ -9,6 +9,9 @@ from nexian import db, importers, query, travel, units, viz
 FIX = Path(__file__).parent / "fixtures"
 
 
+N = 244      # villages + oases in the sample capture
+
+
 def FIXTURE_TEXT():
     return (FIX / "map_viewport_zoom2_sample.json").read_text(encoding="utf-8")
 
@@ -55,11 +58,12 @@ class Units(unittest.TestCase):
 class MapImport(unittest.TestCase):
     def test_parse_sample(self):
         recs = load_map()
-        self.assertEqual(len(recs), 12)
+        self.assertEqual(len(recs), 5 + 239)                       # 5 villages + 7 owned + 232 free oases
         d = next(r for r in recs if r["name"] == "Demerit")
         self.assertEqual((d["vid"], d["x"], d["y"], d["pop"], d["tribe"], d["player"]),
                          (67877, -74, 76, 854, 2, "BlackBart"))
-        self.assertEqual(sum(r["kind"] == "oasis" for r in recs), 7)
+        self.assertEqual(sum(r["kind"] == "oasis" for r in recs), 239)
+        self.assertEqual(sum(r["kind"] == "oasis" and r["player"] == "" for r in recs), 232)    # free
         self.assertEqual(d["alliance"], "⚔ ☠ ⚔")              # zero-width space stripped
 
     def test_vid_formula_matches_game(self):
@@ -83,13 +87,13 @@ class MapImport(unittest.TestCase):
                 counts[db.upsert_village(conn, "s1", r.pop("vid"), r.pop("x"), r.pop("y"), when, "t", **r)] += 1
             return counts
 
-        self.assertEqual(run("2026-11-30T10:00:00Z")["new"], 12)
-        self.assertEqual(run("2026-11-30T11:00:00Z"), {"new": 0, "changed": 0, "unchanged": 12, "stale": 0})
+        self.assertEqual(run("2026-11-30T10:00:00Z")["new"], N)
+        self.assertEqual(run("2026-11-30T11:00:00Z"), {"new": 0, "changed": 0, "unchanged": N, "stale": 0})
         self.assertEqual(run("2026-11-30T12:00:00Z", {"pop": 900, "alliance": "NEW"})["changed"], 1)
-        self.assertEqual(conn.execute("SELECT COUNT(*) FROM villages").fetchone()[0], 12)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM villages").fetchone()[0], N)
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM village_log").fetchone()[0], 2)
         # an older capture imported late does not roll data back
-        self.assertEqual(run("2026-11-30T09:00:00Z")["stale"], 12)
+        self.assertEqual(run("2026-11-30T09:00:00Z")["stale"], N)
         self.assertEqual(conn.execute("SELECT pop FROM villages WHERE vid=67877").fetchone()[0], 900)
 
     def test_csv_roundtrip_merges(self):
@@ -100,12 +104,12 @@ class MapImport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "out.csv"
             db.record_coverage(a, "s1", importers.viewport_coverage(FIXTURE_TEXT()), "2026-11-30T10:00:00Z", "t")
-            self.assertEqual(db.export_csv(a, p), 12)
+            self.assertEqual(db.export_csv(a, p), N)
             self.assertTrue(db.coverage_path(p).exists())
             first = db.import_csv(b, p)
-            self.assertEqual((first["new"], first["coverage windows"]), (12, 1))
+            self.assertEqual((first["new"], first["coverage windows"]), (N, 1))
             self.assertEqual(b.execute("SELECT COUNT(*) FROM coverage").fetchone()[0], 1)
-            self.assertEqual(db.import_csv(b, p)["unchanged"], 12)
+            self.assertEqual(db.import_csv(b, p)["unchanged"], N)
         self.assertEqual(b.execute("SELECT pop FROM villages WHERE name='Demerit'").fetchone()[0], 854)
 
 
@@ -125,7 +129,9 @@ class Browse(unittest.TestCase):
         self.assertEqual(self.names(min_pop=800), ["0000", "Demerit", "R1"])
         self.assertEqual(self.names(min_pop=700, max_pop=800, alliances=["WC"]), ["000 Doggo", "R2"])
         self.assertEqual(len(query.fetch(self.conn, "s1", alliances=["none"])), 0)
-        self.assertEqual(len(query.fetch(self.conn, "s1", kind="oasis")), 7)
+        self.assertEqual(len(query.fetch(self.conn, "s1", kind="oasis")), 7)               # owned only
+        self.assertEqual(len(query.fetch(self.conn, "s1", kind="free-oasis")), 232)
+        self.assertEqual(len(query.fetch(self.conn, "s1", kind="all")), 244 + 10 - 0)    # + Kino's 10 villages
 
     def test_distance_filters_use_the_wrapping_map(self):
         got = query.fetch(self.conn, "s1", center=(-74, 76), within=10)
@@ -215,6 +221,22 @@ def db_with_map():
         r = dict(r)
         db.upsert_village(conn, "s1", r.pop("vid"), r.pop("x"), r.pop("y"), "2026-11-30T10:00:00Z", "t", **r)
     return conn
+
+
+class Oases(unittest.TestCase):
+    def test_free_and_owned_oases_get_different_glyphs(self):
+        rows = query.fetch(db_with_map(), "s1", kind="all", center=(-74, 76), within=10)
+        out = viz.render_map(rows, (-74, 76), 10)
+        grid = "\n".join(l[6:] for l in out.splitlines() if l[:5].strip().lstrip("-").isdigit())
+        self.assertIn(viz.FREE_OASIS, grid)
+        self.assertIn(viz.OASIS, grid)
+        self.assertIn("free oasis", out)
+
+    def test_owner_clears_when_oasis_is_abandoned(self):
+        conn = db.connect(":memory:")
+        db.upsert_village(conn, "s1", 5, 0, 0, "2026-11-30T10:00:00Z", "t", kind="oasis", player="Bob", alliance="X")
+        db.upsert_village(conn, "s1", 5, 0, 0, "2026-11-30T11:00:00Z", "t", kind="oasis", player="", alliance="")
+        self.assertEqual(len(query.fetch(conn, "s1", kind="free-oasis")), 1)
 
 
 class Specs(unittest.TestCase):

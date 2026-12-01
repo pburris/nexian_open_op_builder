@@ -39,7 +39,7 @@ python -m nexian import-csv  theirs.csv              # merge: newest last_seen w
 ## 3. Browse and visualize
 
 All three commands share the same filters: `--alliance` (repeatable; `none` = unallied), `--player`,
-`--tribe`, `--min-pop`, `--max-pop`, `--name` (contains), `--kind village|oasis|all`, and a distance
+`--tribe`, `--min-pop`, `--max-pop`, `--name` (contains), `--kind village|oasis|free-oasis|all` (default `village`; `oasis` = owned, `free-oasis` = unowned), and a distance
 filter `--of <village or x|y>` (`x|y`, `x,y` or `x y`, quoted; the point does not need a village on it) with `--within N` / `--min-dist N` (wrap-aware).
 
 ```
@@ -49,7 +49,7 @@ python -m nexian summary --by alliance                         # or player / tri
 python -m nexian map --of Demerit --radius 20 --context        # ASCII map, north up
 ```
 On the map, each alliance gets a letter and a colour (A = largest by population), `#` is unallied, `@` the
-centre, `+` (with `--context`) villages that don't match your filters, `o` oases. `--wide` doubles the
+centre, `+` (with `--context`) villages that don't match your filters, `o` owned oases, `~` free oases. The map shows villages and oases by default (`--kind village` for villages only). `--wide` doubles the
 columns for a squarer picture. Without `--of` the map fits itself around the results (capped at radius 75).
 
 **Known vs unknown areas.** Every `import-map` also records which window of the map the capture covered.

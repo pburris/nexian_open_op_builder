@@ -25,7 +25,7 @@ def parse_map_viewport(text, map_size=300):
     """Parse the JSON answer of `action=map_viewport` (ajax_nexian_tools.php), zoom 0-2.
 
     Tile layout: "x,y": [vid, css, hasPlayer, isOasis, tribe, pop, village, player, alliance]
-    (5 fields for empty land / free oases). Only occupied tiles are returned.
+    (5 fields for empty land / free oases). Occupied tiles and free oases are returned; empty land is not.
     """
     try:
         j = json.loads(text)
@@ -40,10 +40,15 @@ def parse_map_viewport(text, map_size=300):
                            "Need the map_viewport response with zoom=0, 1 or 2.")
     out = []
     for key, v in j["tiles"].items():
+        oasis = str(v[1]).startswith("o")
         if len(v) < 9 or not v[2]:
+            if oasis and v[0]:
+                # free oasis: no owner. '' (not None) so a later capture of an abandoned oasis clears the owner.
+                x, y = (int(p) for p in key.split(","))
+                out.append({"vid": v[0], "x": x, "y": y, "kind": "oasis", "terrain": v[1], "tribe": None,
+                            "pop": None, "name": "", "player": "", "alliance": ""})
             continue
         x, y = (int(p) for p in key.split(","))
-        oasis = str(v[1]).startswith("o")
         out.append({
             "vid": v[0] or coords_to_vid(x, y, map_size), "x": x, "y": y,
             "kind": "oasis" if oasis else "village", "terrain": v[1],

@@ -54,7 +54,7 @@ def cmd_import_map(a):
                                      "map_viewport", **r)] += 1
         db.record_coverage(conn, a.server, importers.viewport_coverage(text, cfg["map_size"]), when, "map_viewport")
         conn.commit()
-        print(f"{path}: {len(recs)} occupied tiles -> {_summary(counts)}")
+        print(f"{path}: {len(recs)} villages and oases -> {_summary(counts)}")
 
 
 def cmd_import_profile(a):
@@ -325,7 +325,8 @@ def build_parser():
         sp.add_argument("--min-pop", type=int)
         sp.add_argument("--max-pop", type=int)
         sp.add_argument("--name", help="village name contains")
-        sp.add_argument("--kind", choices=["village", "oasis", "all"], default="village")
+        sp.add_argument("--kind", choices=["village", "oasis", "free-oasis", "all"], default="village",
+                        help="oasis = owned oases; free-oasis = unowned (map default: all)")
         sp.add_argument("--of", metavar="SPEC", help="centre for distance filters: x|y, vid:N or a village name")
         sp.add_argument("--within", type=float, metavar="FIELDS", help="only villages within this distance of --of")
         sp.add_argument("--min-dist", type=float, metavar="FIELDS", help="only villages at least this far from --of")
@@ -352,7 +353,7 @@ def build_parser():
                    help="ANSI colour (auto: only on a terminal; honours NO_COLOR)")
     s.add_argument("--max-age", type=float, metavar="HOURS",
                    help="treat map captures older than this as unknown (default: any age counts)")
-    s.set_defaults(fn=cmd_map)
+    s.set_defaults(fn=cmd_map, kind="all")
 
     s = sub.add_parser("find", help="look up villages: x|y, vid:N, player:Name, alliance:Name or village name")
     s.add_argument("specs", nargs="+")
