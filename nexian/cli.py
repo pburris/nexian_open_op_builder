@@ -8,10 +8,11 @@ import re
 import sys
 from pathlib import Path
 
-from . import db, importers, query, travel, units, viz
+from . import db, importers, lists, query, travel, units, viz
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = ROOT / "data" / "nexian.db"
+DEFAULT_LISTS = ROOT / "data" / "lists.json"
 _XY = re.compile(r"^\(?\s*(-?\d+)\s*[|,\s]\s*(-?\d+)\s*\)?$")   # x|y, x,y, x y, with or without ( )
 
 
@@ -245,15 +246,8 @@ def cmd_map(a):
 
 # ---- travel ------------------------------------------------------------------------------------
 
-def cmd_travel(a):
-    conn = db.connect(a.db)
-    cfg = server_cfg(a.server, a.troop_speed, a.map_size)
+def _build_attackers(conn, a, cfg, froms):
     default_tribe = units.tribe_id(a.tribe) if a.tribe else None
-    froms = _read_list(a.attackers, a.attackers_file)
-    tos = _read_list(a.targets, a.targets_file)
-    if not froms or not tos:
-        raise SystemExit("need at least one attacker (--from / --from-file) and one target (--to / --to-file)")
-
     attackers = []
     for spec, unit_name, ts in froms:
         for p in resolve(conn, a.server, spec, cfg["map_size"]):
@@ -262,8 +256,107 @@ def cmd_travel(a):
                 raise SystemExit(f"tribe of {p['label']} is unknown; pass --tribe <name|id>")
             slow, parts = units.slowest(tribe, unit_name or a.unit)
             attackers.append({"x": p["x"], "y": p["y"], "label": p["label"], "speed": slow.speed,
-                              "unit": "+".join(u.name for u in parts),
+                              "unit": "+".join(u.name for u in parts), "player": p.get("player"),
                               "ts_level": ts if ts is not None else a.ts_level})
+    return attackers
+
+
+def cmd_list_edit(a):
+    """attackers / targets  add | remove | list | clear"""
+    kind = a.kind_name
+    if a.action == "add":
+        if kind == "targets" and (a.unit or a.ts):
+            raise SystemExit("--unit / --ts only apply to attackers")
+        if kind == "attackers" and a.bump:
+            raise SystemExit("--bump only applies to targets")
+        bump = travel.parse_bump(a.bump) if a.bump else None
+        for spec in a.specs:
+            for s in spec.split(";"):
+                if s.strip():
+                    new = lists.add(a.lists, a.server, kind, s.strip(), a.unit, a.ts, bump)
+                    print(("added " if new else "updated ") + s.strip())
+    elif a.action == "remove":
+        for spec in (s.strip() for s in a.specs):
+            print(("removed " if lists.remove(a.lists, a.server, kind, spec) else "not in list: ") + spec)
+    elif a.action == "clear":
+        lists.clear(a.lists, a.server, kind)
+        print(f"cleared {kind}")
+    items = lists.get(a.lists, a.server, kind)
+    print(f"\n{kind} on {a.server} ({len(items)}):")
+    for e in items:
+        extra = ", ".join(x for x in (e.get("unit") and f"unit {e['unit']}", e.get("ts") is not None and
+                                      f"TS {e['ts']}", e.get("bump") and f"lands {travel.fmt_bump(e['bump'])}")
+                          if x)
+        print(f"  {e['spec']}" + (f"   [{extra}]" if extra else ""))
+
+
+def cmd_plan(a):
+    """Departure times for the saved attackers x targets so every attack lands at --land."""
+    conn = db.connect(a.db)
+    cfg = server_cfg(a.server, a.troop_speed, a.map_size)
+    froms = [(e["spec"], e.get("unit"), e.get("ts")) for e in lists.get(a.lists, a.server, "attackers")]
+    tos = [(e["spec"], e.get("bump") or 0) for e in lists.get(a.lists, a.server, "targets")]
+    if not froms or not tos:
+        raise SystemExit("add attackers and targets first:\n  python -m nexian attackers add \"x|y\"\n"
+                         "  python -m nexian targets add \"x|y\"")
+    attackers = _build_attackers(conn, a, cfg, froms)
+    targets = [dict(p, bump=bump) for spec, bump in tos for p in resolve(conn, a.server, spec, cfg["map_size"])]
+    land = travel.parse_time(a.land)
+    rows = travel.matrix(attackers, targets, cfg["map_size"], cfg["troop_speed"], land)
+    rows.sort(key=lambda r: ((r["player"] or "(unknown player)").lower(), r["depart"], r["attacker"], r["target"]))
+    travel.flag_sends(rows)
+
+    color = a.color == "always" or (a.color == "auto" and sys.stdout.isatty() and "NO_COLOR" not in os.environ)
+    paint = {"yellow": "\x1b[33m", "red": "\x1b[31;1m"}
+
+    def warn(r, colored):
+        out = []
+        for level, text in r["warnings"]:
+            s = f"\u26a0 {text}"
+            out.append(f"{paint[level]}{s}\x1b[0m" if colored else s)
+        return "  ".join(out)
+
+    bumped = any(r["bump"] for r in rows)
+    cols = (["player", "attacking village", "target", "distance", "travel time"] + (["landing"] if bumped else [])
+            + ["sending time", "warning"])
+    body = []
+    for r in rows:
+        cells = [r["player"] or "(unknown player)", r["attacker"], r["target"], f"{r['distance']:g}", r["duration"]]
+        if bumped:
+            cells.append(r["landing"] + (f" ({travel.fmt_bump(r['bump'])})" if r["bump"] else ""))
+        body.append(cells + [r["depart"], warn(r, False)])
+    if a.csv:
+        w = csv.writer(sys.stdout)
+        w.writerow(cols)
+        w.writerows(body)
+        return
+    flagged = {lvl: sum(1 for r in rows for l, _ in r["warnings"] if l == lvl) for lvl in paint}
+    print(f"# server={a.server} troop_speed=x{cfg['troop_speed']:g}  landing {a.land}  "
+          f"{len(attackers)} attackers x {len(targets)} targets = {len(rows)} sends")
+    yel, red, off = (paint["yellow"], paint["red"], "\x1b[0m") if color else ("", "", "")
+    print(f"# warnings: {yel}\u26a0 yellow{off} = same player sends < {travel.CLOSE_SECONDS // 60} min apart "
+          f"({flagged['yellow']});  {red}\u26a0 red{off} = {travel.EARLY_SECONDS // 3600}h+ before the median "
+          f"send time ({flagged['red']})")
+    widths = [max(len(c), *(len(r[i]) for r in body)) for i, c in enumerate(cols[1:-1], 1)]
+    last = None
+    for r, row in zip(body, rows):
+        if r[0] != last:
+            n = sum(1 for b in body if b[0] == r[0])
+            print(f"\n== {r[0]}  ({n} send{'s' if n != 1 else ''}) ==")
+            print("  ".join(c.upper().ljust(w) for c, w in zip(cols[1:-1], widths)) + "  " + cols[-1].upper())
+            last = r[0]
+        print(("  ".join(v.ljust(w) for v, w in zip(r[1:-1], widths)) + "  " + warn(row, color)).rstrip())
+
+
+def cmd_travel(a):
+    conn = db.connect(a.db)
+    cfg = server_cfg(a.server, a.troop_speed, a.map_size)
+    froms = _read_list(a.attackers, a.attackers_file)
+    tos = _read_list(a.targets, a.targets_file)
+    if not froms or not tos:
+        raise SystemExit("need at least one attacker (--from / --from-file) and one target (--to / --to-file)")
+
+    attackers = _build_attackers(conn, a, cfg, froms)
     targets = [p for spec, _, _ in tos for p in resolve(conn, a.server, spec, cfg["map_size"])]
 
     land = travel.parse_time(a.land) if a.land else None
@@ -295,6 +388,7 @@ def cmd_travel(a):
 def build_parser():
     p = argparse.ArgumentParser(prog="nexian", description="nexian.world map data + travel-time planner")
     p.add_argument("--db", default=str(DEFAULT_DB), help="SQLite file (default data/nexian.db)")
+    p.add_argument("--lists", default=str(DEFAULT_LISTS), help="saved attacker/target lists (default data/lists.json)")
     p.add_argument("--server", default="s1", help="world subdomain, e.g. s1 (keys the data; default s1)")
     p.add_argument("--map-size", type=int, default=None, help="override map size (default from servers.json, 300)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -363,6 +457,31 @@ def build_parser():
     s.add_argument("--tribe")
     s.set_defaults(fn=cmd_units)
 
+    for kind in ("attackers", "targets"):
+        s = sub.add_parser(kind, aliases=[kind[:-1]], help=f"manage the saved {kind} list used by 'plan'")
+        s.add_argument("action", choices=["add", "remove", "list", "clear"])
+        s.add_argument("specs", nargs="*", help="x|y, vid:N, player:Name or village name (';' separates several)")
+        if kind == "attackers":
+            s.add_argument("--unit", help="unit for these villages (default: catapult speed); name, 'A+B' or role:ram")
+            s.add_argument("--ts", type=int, help="Tournament Square level of these villages")
+        else:
+            s.add_argument("--bump", metavar="[+-]M:SS",
+                           help="land this target earlier/later than the operation landing time, e.g. --bump=-5:00")
+            s.set_defaults(unit=None, ts=None)
+        if kind == "attackers":
+            s.set_defaults(bump=None)
+        s.set_defaults(fn=cmd_list_edit, kind_name=kind)
+
+    s = sub.add_parser("plan", help="sending times for the saved attackers x targets to land at one moment")
+    s.add_argument("--land", required=True, help="landing time 'YYYY-MM-DD HH:MM:SS' (game time)")
+    s.add_argument("--unit", default="role:catapult", help="default unit (default: role:catapult)")
+    s.add_argument("--tribe", help="tribe for attackers not in the database (name or id)")
+    s.add_argument("--ts-level", type=int, default=0, help="default Tournament Square level of attackers")
+    s.add_argument("--troop-speed", type=float, help="troop speed multiplier (default from servers.json)")
+    s.add_argument("--csv", action="store_true")
+    s.add_argument("--color", choices=["auto", "always", "never"], default="auto", help="colour the warnings")
+    s.set_defaults(fn=cmd_plan)
+
     s = sub.add_parser("travel", help="travel times for every attacker x target combination")
     s.add_argument("--from", dest="attackers", action="append", metavar="SPEC",
                    help="attacking village(s); repeatable or ';'-separated")
@@ -370,8 +489,9 @@ def build_parser():
                    help="lines of: spec[,unit[,ts_level]]")
     s.add_argument("--to", dest="targets", action="append", metavar="SPEC")
     s.add_argument("--to-file", dest="targets_file", action="append", metavar="FILE")
-    s.add_argument("--unit", default="role:ram",
-                   help="unit name, 'A+B' for a mixed army (slowest wins), or role:ram|catapult|chief|settler|scout")
+    s.add_argument("--unit", default="role:catapult",
+                   help="unit name, 'A+B' for a mixed army (slowest wins), or role:ram|catapult|chief|settler|scout "
+                        "(default: role:catapult)")
     s.add_argument("--tribe", help="tribe for attackers not in the database (name or id)")
     s.add_argument("--ts-level", type=int, default=0, help="default Tournament Square level of attackers")
     s.add_argument("--troop-speed", type=float, help="troop speed multiplier (default from servers.json)")
@@ -381,7 +501,7 @@ def build_parser():
     return p
 
 
-_SPEC_FLAGS = ("--from", "--to", "--of")
+_SPEC_FLAGS = ("--from", "--to", "--of", "--bump")
 
 
 def _protect_negative_coords(argv):
@@ -394,7 +514,18 @@ def _protect_negative_coords(argv):
         else:
             out.append(argv[i])
             i += 1
-    return out
+    return _protect_list_specs(out)
+
+
+_NEG_SPEC = re.compile(r"^-\d+\s*[|,]")
+
+
+def _protect_list_specs(argv):
+    """`attackers add -74|76`: argparse would read the spec as a flag; a leading space makes it a plain value."""
+    for i, tok in enumerate(argv):
+        if tok in ("attackers", "targets", "attacker", "target"):
+            return argv[:i + 1] + [" " + t if _NEG_SPEC.match(t) else t for t in argv[i + 1:]]
+    return argv
 
 
 def main(argv=None):

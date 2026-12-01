@@ -295,3 +295,50 @@ class Profile(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlanLists(unittest.TestCase):
+    def test_list_add_replace_remove(self):
+        import tempfile, os
+        from nexian import lists
+        path = os.path.join(tempfile.mkdtemp(), "l.json")
+        self.assertTrue(lists.add(path, "s1", "attackers", "1|2"))
+        self.assertFalse(lists.add(path, "s1", "attackers", "1|2", ts=5))   # same spec: replaced, not duplicated
+        self.assertEqual(lists.get(path, "s1", "attackers"), [{"spec": "1|2", "unit": None, "ts": 5}])
+        self.assertTrue(lists.remove(path, "s1", "attackers", "1|2"))
+        self.assertEqual(lists.get(path, "s1", "attackers"), [])
+
+    def test_matrix_carries_player_and_departure(self):
+        from nexian import travel
+        import datetime as dt
+        a = [{"x": 0, "y": 0, "speed": 10, "label": "A", "unit": "Catapult", "player": "P"}]
+        rows = travel.matrix(a, [{"x": 30, "y": 0, "label": "T"}], 300, 1.0, dt.datetime(2026, 1, 1, 12))
+        self.assertEqual((rows[0]["player"], rows[0]["duration"], rows[0]["depart"]), ("P", "3:00:00", "2026-01-01 09:00:00"))
+
+    def test_warnings(self):
+        from nexian import travel
+        def row(player, depart):
+            return {"player": player, "depart": depart}
+        rows = [row("A", "2026-01-01 10:00:00"), row("A", "2026-01-01 10:02:59"), row("A", "2026-01-01 10:06:00"),
+                row("B", "2026-01-01 10:00:30"), row("B", "2026-01-01 06:00:00"), row("C", "2026-01-01 10:30:00"),
+                row("C", "2026-01-01 11:00:00")]
+        travel.flag_sends(rows)
+        levels = [[l for l, _ in r["warnings"]] for r in rows]
+        # A: first two are 2m59s apart (yellow), the third is 3m01s after the second (fine); B differs by hours, not close
+        self.assertEqual(levels[:3], [["yellow"], ["yellow"], []])
+        self.assertEqual(levels[3], [])            # same player as the 06:00 send, but 4h apart
+        self.assertEqual(levels[4], ["red"])       # median is 10:02:59; 06:00 is about 4h early
+        self.assertEqual(levels[5:], [[], []])
+
+    def test_bump(self):
+        from nexian import travel
+        import datetime as dt
+        self.assertEqual([travel.parse_bump(t) for t in ("-5:00", "+0:30", "2", "1:00:00", "-0:10")],
+                         [-300, 30, 120, 3600, -10])
+        self.assertEqual(travel.fmt_bump(-300), "-5:00")
+        with self.assertRaises(ValueError):
+            travel.parse_bump("abc")
+        a = [{"x": 0, "y": 0, "speed": 10, "label": "A", "unit": "Catapult", "player": "P"}]
+        t = [{"x": 30, "y": 0, "label": "T", "bump": -300}]
+        r = travel.matrix(a, t, 300, 1.0, dt.datetime(2026, 1, 1, 12))[0]
+        self.assertEqual((r["landing"], r["depart"]), ("2026-01-01 11:55:00", "2026-01-01 08:55:00"))

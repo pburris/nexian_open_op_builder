@@ -92,3 +92,37 @@ Formula: `hours = distance / (unit_speed × troop_speed)`; Tournament Square onl
 - Times are game server time; pass `--land` in that same clock.
 
 Tests: `python -m unittest discover -s tests -t .`
+
+## Planning a coordinated attack
+
+Build a short list of attackers and a short list of targets (saved in `data/lists.json`, so share that file
+with your team if you like), then ask for sending times for one landing moment:
+
+```
+python -m nexian attackers add "-74|76" "player:Kino"      # x|y, vid:N, player:Name or a village name
+python -m nexian attackers add "-24|48" --ts 5             # optional Tournament Square level / --unit
+python -m nexian targets add "6|18" "0|1"
+python -m nexian attackers list                            # also: remove <spec>, clear
+python -m nexian plan --land "2026-12-05 20:00:00"         # add --csv for a spreadsheet
+```
+
+Every attacker x target pair is calculated at **catapult speed** by default (`--unit role:ram`, a unit name or
+`A+B` overrides it). The output has one section per attacking player, each sorted by sending time, with the
+columns attacking village, target, distance, travel time, sending time. The landing time is in game time.
+
+`plan` adds a WARNING column: a yellow ⚠ when one player has two sends less than 3 minutes apart (both rows are
+flagged), and a red ⚠ when a send is 2 hours or more before the median send time of the whole operation. The
+warning text is also printed without colour and included in `--csv`. The thresholds are `CLOSE_SECONDS` and
+`EARLY_SECONDS` in `nexian/travel.py`.
+
+**Landing offsets per target.** Give a target its own landing time relative to the operation landing time with
+`--bump` (minutes:seconds, or hours:minutes:seconds; a bare number is minutes):
+
+```
+python -m nexian targets add "-66|46" --bump=-5:00     # lands 5 min before the op landing time
+python -m nexian targets add "6|18" --bump=+0:30       # lands 30 s after it
+```
+
+Re-adding a target replaces its offset (`--bump=0` clears it). `target` and `attacker` work as singular aliases.
+When any target has an offset, the plan table gets a LANDING column, and sending times, the 3-minute check and the
+median are all based on the offset landing times.
