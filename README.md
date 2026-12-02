@@ -1,4 +1,4 @@
-# nexian_ops
+# nexian_open_op_builder (NOOB)
 
 Local map dataset + travel-time / coordinated-attack planner for nexian.world.
 Python 3.9+, standard library only. Nothing here talks to the game: you save data from your own
